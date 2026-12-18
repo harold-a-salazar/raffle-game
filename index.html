@@ -45,6 +45,13 @@
   .live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);margin-top:6px}
   .dot{width:8px;height:8px;border-radius:50%;background:var(--grn);box-shadow:0 0 6px var(--grn)}
   .dot.off{background:var(--red);box-shadow:0 0 6px var(--red)}
+  .search{margin-top:12px}
+  .names{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;max-height:55vh;overflow:auto;padding:2px}
+  .nm{padding:14px 8px;border-radius:12px;border:2px solid var(--line);background:rgba(255,255,255,.06);color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+  .nm:active{transform:translateY(1px)}
+  .nm.taken{opacity:.35;cursor:not-allowed;text-decoration:line-through}
+  .nm .t{display:block;font-size:11px;font-weight:600;color:var(--mut)}
+  .empty{grid-column:1/-1;text-align:center;color:var(--mut);padding:14px}
 </style>
 </head>
 <body>
@@ -58,43 +65,65 @@
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, onSnapshot, writeBatch, setDoc, updateDoc, serverTimestamp }
+import { getFirestore, doc, getDoc, onSnapshot, writeBatch, setDoc, collection, query, where, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./js/firebase-config.js";
-import { cleanName, nameKey, COLORS, esc } from "./js/game-logic.js";
+import { nameKey, sortNames, COLORS, esc } from "./js/game-logic.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const stateRef = doc(db, 'game', 'state');
+const rosterRef = doc(db, 'roster', 'list');
 
 let uid = null, S = null, me = null, myAnswer = null, answerFor = '';
-let unsubMe = null, meKey = '', timerInt = null, editing = false, working = false, meLoaded = false;
+let roster = [], claimed = {}, confirmName = null, search = '';
+let unsubState = null, unsubRoster = null, unsubMe = null, unsubClaims = null, meKey = '', claimsFor = '';
+let timerInt = null, working = false, meLoaded = false, signingIn = false;
 
 const $ = id => document.getElementById(id);
-function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',3500); }
+function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',5000); }
 function setLive(ok, txt){ $('dot').className = 'dot' + (ok ? '' : ' off'); $('liveTxt').textContent = txt; }
-function friendly(e){
-  const code = e && e.code || '';
-  if (code === 'permission-denied') return 'Not allowed right now. The game may have moved on.';
-  if (code === 'unavailable') return 'Connection problem. Please check your internet.';
-  return (e && e.message) || String(e);
+function friendly(e, step){
+  const code = (e && e.code) || 'error';
+  let msg;
+  if (code === 'permission-denied') msg = 'Not allowed right now.';
+  else if (code === 'unavailable') msg = 'Connection problem. Please check your internet.';
+  else msg = (e && e.message) || String(e);
+  return msg + ' [' + (step ? step + ': ' : '') + code + ']';
 }
 function endsAt(){ return S && S.startedAt ? S.startedAt.toMillis() + (S.durationMs || 10000) : 0; }
+function currentUid(){ return auth.currentUser ? auth.currentUser.uid : null; }
 
-// ---------- auth + listeners ----------
+// ---------- sign-in: wait for Firebase to restore the saved login first ----------
 onAuthStateChanged(auth, user => {
-  if (!user) return;
+  if (!user) {
+    // No saved login on this phone -> create one (only once)
+    if (!signingIn) {
+      signingIn = true;
+      signInAnonymously(auth).catch(e => { signingIn = false; setLive(false, 'Offline'); toast('Sign-in failed. ' + friendly(e, 'sign-in')); });
+    }
+    return;
+  }
+  if (user.uid === uid) return;
   uid = user.uid;
-  onSnapshot(stateRef, snap => {
+  startListeners();
+});
+
+function startListeners(){
+  [unsubState, unsubRoster, unsubMe, unsubClaims].forEach(u => u && u());
+  unsubMe = unsubClaims = null; meKey = ''; claimsFor = ''; me = null; meLoaded = false;
+  unsubState = onSnapshot(stateRef, snap => {
     S = snap.exists() ? snap.data({ serverTimestamps: 'estimate' }) : null;
     setLive(true, 'Live');
-    watchMe();
-    loadMyAnswer();
+    watchMe(); watchClaims(); loadMyAnswer();
     render();
-  }, err => { setLive(false, 'Offline'); toast(friendly(err)); });
-});
-signInAnonymously(auth).catch(e => { setLive(false, 'Offline'); toast('Sign-in failed: ' + friendly(e)); });
+  }, err => { setLive(false, 'Offline'); toast(friendly(err, 'game')); });
+  unsubRoster = onSnapshot(rosterRef, snap => {
+    roster = snap.exists() ? (snap.data().names || []) : [];
+    render();
+  }, err => toast(friendly(err, 'list')));
+}
 
 function watchMe(){
   const key = S ? S.gameId + '_' + uid : '';
@@ -104,9 +133,24 @@ function watchMe(){
   if (!key) return;
   unsubMe = onSnapshot(doc(db, 'players', key), snap => {
     me = snap.exists() ? snap.data() : null;
+    if (me) { confirmName = null; search = ''; }
     meLoaded = true;
     render();
-  }, err => toast(friendly(err)));
+  }, err => toast(friendly(err, 'player')));
+}
+
+// Which names are already taken in this game (live)
+function watchClaims(){
+  const key = S && S.status === 'LOBBY' ? S.gameId : '';
+  if (key === claimsFor) return;
+  claimsFor = key; claimed = {};
+  if (unsubClaims) { unsubClaims(); unsubClaims = null; }
+  if (!key) return;
+  unsubClaims = onSnapshot(query(collection(db, 'names'), where('gameId', '==', key)), snap => {
+    claimed = {};
+    snap.forEach(d => { const x = d.data(); claimed[nameKey(x.name)] = x.uid; });
+    render();
+  }, err => toast(friendly(err, 'names')));
 }
 
 async function loadMyAnswer(){
@@ -127,18 +171,29 @@ function render(){
   if (!S) { el.innerHTML = '<div class="card center"><div class="big">⏳</div><h2>Game not ready yet</h2><p class="mut">Please wait for the host to open the game.</p></div>'; return; }
   if (!meLoaded) { el.innerHTML = '<div class="card center"><span class="spin"></span> <span class="mut">Loading…</span></div>'; return; }
 
-  // Not registered
+  // Not registered yet
   if (!me) {
-    if (S.status === 'LOBBY') {
-      if ($('joinForm')) return; // don't wipe what the user is typing
-      el.innerHTML = '<div class="card" id="joinForm"><h2>Join the game</h2><p class="mut">Enter your name to register.</p>'+
-        '<div style="margin-top:14px"><input id="nm" maxlength="30" placeholder="Your name" autocomplete="off"></div>'+
-        '<button class="btn btn-gold" id="joinBtn">Join</button></div>';
-      $('joinBtn').onclick = doJoin;
-      $('nm').addEventListener('keydown', e => { if (e.key === 'Enter') doJoin(); });
-    } else {
+    if (S.status !== 'LOBBY') {
       el.innerHTML = '<div class="card center"><div class="big">🔒</div><h2>Registration closed</h2><p class="mut">The game has already started.</p></div>';
+      return;
     }
+    if (confirmName) {
+      el.innerHTML = '<div class="card center"><h2>Is this you?</h2><div class="drawn" style="font-size:30px;margin:10px 0 4px">'+esc(confirmName)+'</div>'+
+        '<p class="mut">You can\'t change it yourself after joining.</p>'+
+        '<div class="row"><button class="btn btn-ghost" id="backBtn">Back</button>'+
+        '<button class="btn btn-gold" id="joinBtn">Yes, join</button></div></div>';
+      $('backBtn').onclick = () => { confirmName = null; render(); };
+      $('joinBtn').onclick = doJoin;
+      return;
+    }
+    if (!$('picker')) {
+      el.innerHTML = '<div class="card" id="picker"><h2>Who are you?</h2><p class="mut">Search and tap your name.</p>'+
+        '<div class="search"><input id="srch" placeholder="🔍 Type your name…" autocomplete="off" autocapitalize="off"></div>'+
+        '<div class="names" id="nameList"></div></div>';
+      $('srch').value = search;
+      $('srch').addEventListener('input', e => { search = e.target.value; renderNames(); });
+    }
+    renderNames();
     return;
   }
 
@@ -146,25 +201,11 @@ function render(){
     '<div class="mut" style="margin-top:4px">'+(S.aliveCount||0)+' of '+(S.totalPlayers||0)+' players still in</div></div>';
 
   if (S.status === 'LOBBY') {
-    if (editing) {
-      if ($('editForm')) return;
-      el.innerHTML = '<div class="card" id="editForm"><h2>Edit your name</h2>'+
-        '<div style="margin-top:10px"><input id="nm" maxlength="30" value="'+esc(me.name)+'"></div>'+
-        '<div class="row"><button class="btn btn-ghost" id="cancelBtn">Cancel</button>'+
-        '<button class="btn btn-gold" id="saveBtn">Save</button></div></div>';
-      $('cancelBtn').onclick = () => { editing = false; render(); };
-      $('saveBtn').onclick = doEdit;
-      $('nm').focus();
-      return;
-    }
     el.innerHTML = head + '<div class="card center"><div class="big">⏳</div><h2>You\'re in!</h2>'+
       '<p class="mut">Waiting for the host to start the game. Keep this page open.</p>'+
-      '<button class="btn btn-ghost" id="editBtn">✏️ Edit name</button></div>';
-    $('editBtn').onclick = () => { editing = true; render(); };
+      '<p class="mut" style="margin-top:10px;font-size:12px">Picked the wrong name? Ask the host to release it.</p></div>';
     return;
   }
-  editing = false;
-
   if (me.status === 'WINNER') {
     el.innerHTML = head + '<div class="card center"><div class="big">🏆</div><h2 class="ok">YOU WON!</h2>'+
       '<p class="mut">Congratulations! Please approach the host to claim your prize.</p></div>';
@@ -225,54 +266,43 @@ function render(){
   }
 }
 
+function renderNames(){
+  const box = $('nameList'); if (!box) return;
+  const q = search.trim().toLowerCase();
+  const list = sortNames(roster).filter(n => !q || n.toLowerCase().indexOf(q) >= 0);
+  if (!roster.length) { box.innerHTML = '<div class="empty">The host hasn\'t added names yet.</div>'; return; }
+  if (!list.length) { box.innerHTML = '<div class="empty">No match. Ask the host to add your name.</div>'; return; }
+  box.innerHTML = list.map(n => {
+    const taken = !!claimed[nameKey(n)];
+    return '<button class="nm'+(taken?' taken':'')+'" data-n="'+esc(n)+'"'+(taken?' disabled':'')+'>'+esc(n)+(taken?'<span class="t">taken</span>':'')+'</button>';
+  }).join('');
+  box.querySelectorAll('.nm:not(.taken)').forEach(b => b.onclick = () => { confirmName = b.getAttribute('data-n'); render(); });
+}
+
 // ---------- actions ----------
 async function doJoin(){
   if (working) return;
-  const b = $('joinBtn');
-  let clean;
-  try { clean = cleanName($('nm').value); } catch (e) { toast(e.message); return; }
-  working = true; b.disabled = true; b.textContent = 'Joining…';
+  const b = $('joinBtn'); working = true; b.disabled = true; b.textContent = 'Joining…';
+  const name = confirmName;
   try {
-    if (S.status !== 'LOBBY') throw new Error('Registration is closed.');
-    const key = nameKey(clean);
-    const nameRef = doc(db, 'names', S.gameId + '_' + key);
-    if ((await getDoc(nameRef)).exists()) throw new Error('"' + clean + '" is already taken. Please add a last name or initial.');
+    const myUid = currentUid();
+    if (!myUid) throw Object.assign(new Error('Still connecting. Please try again in a moment.'), { code: 'not-signed-in' });
+    if (S.status !== 'LOBBY') throw Object.assign(new Error('Registration is closed.'), { code: 'closed' });
+    if (roster.indexOf(name) < 0) throw Object.assign(new Error('That name is no longer on the list.'), { code: 'not-on-list' });
+    const key = nameKey(name);
+    if (claimed[key]) throw Object.assign(new Error(name + ' was just taken by someone else.'), { code: 'taken' });
     const batch = writeBatch(db);
-    batch.set(nameRef, { uid, gameId: S.gameId });
-    batch.set(doc(db, 'players', S.gameId + '_' + uid), {
-      uid, gameId: S.gameId, name: clean, nameKey: key, status: 'ALIVE', outRound: 0, joinedAt: serverTimestamp()
+    batch.set(doc(db, 'names', S.gameId + '_' + key), { uid: myUid, gameId: S.gameId, name });
+    batch.set(doc(db, 'players', S.gameId + '_' + myUid), {
+      uid: myUid, gameId: S.gameId, name, nameKey: key, status: 'ALIVE', outRound: 0, joinedAt: serverTimestamp()
     });
     await batch.commit();
   } catch (e) {
-    toast(e.code === 'permission-denied' ? 'Could not join. The name may be taken or registration is closed.' : friendly(e));
-    b.disabled = false; b.textContent = 'Join';
-  } finally { working = false; }
-}
-
-async function doEdit(){
-  if (working) return;
-  const b = $('saveBtn');
-  let clean;
-  try { clean = cleanName($('nm').value); } catch (e) { toast(e.message); return; }
-  working = true; b.disabled = true; b.textContent = 'Saving…';
-  try {
-    const key = nameKey(clean), pRef = doc(db, 'players', S.gameId + '_' + uid);
-    if (key === me.nameKey) {
-      await updateDoc(pRef, { name: clean, nameKey: key });
-    } else {
-      const newRef = doc(db, 'names', S.gameId + '_' + key);
-      if ((await getDoc(newRef)).exists()) throw new Error('"' + clean + '" is already taken. Please add a last name or initial.');
-      const batch = writeBatch(db);
-      batch.set(newRef, { uid, gameId: S.gameId });
-      batch.delete(doc(db, 'names', S.gameId + '_' + me.nameKey));
-      batch.update(pRef, { name: clean, nameKey: key });
-      await batch.commit();
-    }
-    editing = false; render();
-  } catch (e) {
-    toast(e.code === 'permission-denied' ? 'Could not save. The name may be taken or the game has started.' : friendly(e));
-    b.disabled = false; b.textContent = 'Save';
-  } finally { working = false; }
+    const known = ['not-signed-in', 'closed', 'not-on-list', 'taken'].indexOf(e.code) >= 0;
+    toast(known ? e.message : 'Could not join. ' + (claimed[nameKey(name)] ? name + ' may have just been taken. ' : '') + friendly(e, 'join'));
+    confirmName = null; working = false; render(); return;
+  }
+  working = false;
 }
 
 async function pick(choice, btn){
@@ -280,12 +310,13 @@ async function pick(choice, btn){
   working = true;
   document.querySelectorAll('.choice').forEach(x => x.disabled = true);
   btn.classList.add('sel');
-  const key = S.gameId + '_' + S.round + '_' + uid;
+  const myUid = currentUid();
+  const key = S.gameId + '_' + S.round + '_' + myUid;
   try {
-    await setDoc(doc(db, 'answers', key), { uid, gameId: S.gameId, round: S.round, choice, at: serverTimestamp() });
+    await setDoc(doc(db, 'answers', key), { uid: myUid, gameId: S.gameId, round: S.round, choice, at: serverTimestamp() });
     answerFor = key; myAnswer = choice;
   } catch (e) {
-    toast(e.code === 'permission-denied' ? "Too late! Time's up." : friendly(e));
+    toast(e.code === 'permission-denied' ? "Too late! Time's up. [" + e.code + "]" : friendly(e, 'answer'));
   } finally { working = false; render(); }
 }
 </script>

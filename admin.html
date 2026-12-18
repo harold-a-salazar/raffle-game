@@ -53,6 +53,16 @@
   .login{max-width:380px;margin:12vh auto}
   input{width:100%;padding:14px;border-radius:12px;border:2px solid var(--line);background:rgba(0,0,0,.25);color:#fff;font-size:17px;outline:none;margin-top:12px}
   .toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:#ff4d6d;color:#fff;padding:12px 18px;border-radius:12px;font-weight:600;display:none;z-index:9;max-width:90%}
+  .rrow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:10px;font-size:15px}
+  .rrow:nth-child(odd){background:rgba(255,255,255,.04)}
+  .rrow .acts{display:flex;align-items:center;gap:6px}
+  .mini{padding:4px 10px;border-radius:8px;font-size:12px;font-weight:800;cursor:pointer;border:1.5px solid var(--line);background:transparent;color:#fff}
+  .mini.red{border-color:var(--red);color:var(--red)}
+  .addrow{display:flex;gap:8px;margin-top:10px}
+  .addrow input{margin-top:0;padding:10px 12px;font-size:15px}
+  .addrow .btn{padding:10px 16px}
+  textarea{width:100%;min-height:140px;padding:10px;border-radius:12px;border:2px solid var(--line);background:rgba(0,0,0,.25);color:#fff;font-size:14px;margin-top:8px;font-family:inherit}
+  details{margin-top:12px} summary{cursor:pointer;color:var(--mut);font-size:14px}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--grn);box-shadow:0 0 6px var(--grn);margin-right:6px}
   .dot.off{background:var(--red);box-shadow:0 0 6px var(--red)}
 </style>
@@ -64,18 +74,20 @@
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, collection, query, where, onSnapshot, getDocs, setDoc, updateDoc, writeBatch, serverTimestamp }
+import { getFirestore, doc, collection, query, where, onSnapshot, getDocs, setDoc, updateDoc, writeBatch, serverTimestamp, arrayUnion }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, ANSWER_SECONDS } from "./js/firebase-config.js";
 import { QUESTIONS } from "./js/questions.js";
-import { pickQuestion, computeResult, newGameId, COLORS, esc } from "./js/game-logic.js";
+import { pickQuestion, computeResult, newGameId, COLORS, esc, cleanName, nameKey, parseNames, sortNames } from "./js/game-logic.js";
+import { DEFAULT_NAMES } from "./js/default-names.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const stateRef = doc(db, 'game', 'state');
+const rosterRef = doc(db, 'roster', 'list');
 
-let S = null, players = [], answered = 0, live = false;
+let S = null, players = [], answered = 0, live = false, roster = [], unsubRoster = null;
 let unsubState = null, unsubPlayers = null, unsubAnswers = null, playersFor = '', answersFor = '';
 let busy = false, animating = false, timerInt = null, syncTimer = null;
 
@@ -84,9 +96,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',4500); }
 function friendly(e){
   const c = e && e.code || '';
-  if (c === 'permission-denied') return 'Permission denied. Check that your admin email is set in the Firestore rules.';
+  if (c === 'permission-denied') return 'Permission denied. Check that your admin email is set in the Firestore rules. [' + c + ']';
   if (c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/user-not-found' || c === 'auth/invalid-email') return 'Wrong email or password.';
-  return (e && e.message) || String(e);
+  return ((e && e.message) || String(e)) + (c ? ' [' + c + ']' : '');
 }
 function endsAt(){ return S && S.startedAt ? S.startedAt.toMillis() + (S.durationMs || 10000) : 0; }
 function aliveList(){ return players.filter(p => p.status === 'ALIVE'); }
@@ -128,10 +140,18 @@ function startListening(){
     watchPlayers(); watchAnswers();
     render();
   }, err => { live = false; toast(friendly(err)); render(); });
+  unsubRoster = onSnapshot(rosterRef, async snap => {
+    if (!snap.exists()) {
+      try { await setDoc(rosterRef, { names: DEFAULT_NAMES.slice() }); } catch (e) { toast(friendly(e)); }
+      return;
+    }
+    roster = snap.data().names || [];
+    render();
+  }, err => toast(friendly(err)));
 }
 function stopListening(){
-  [unsubState, unsubPlayers, unsubAnswers].forEach(u => u && u());
-  unsubState = unsubPlayers = unsubAnswers = null; playersFor = answersFor = ''; S = null; players = [];
+  [unsubState, unsubPlayers, unsubAnswers, unsubRoster].forEach(u => u && u());
+  unsubState = unsubPlayers = unsubAnswers = unsubRoster = null; playersFor = answersFor = ''; S = null; players = []; roster = [];
 }
 function watchPlayers(){
   if (playersFor === S.gameId) return;
@@ -227,6 +247,38 @@ async function draw(){
   animateDraw(q, drawn, round);
 }
 
+// ---------- player list (roster) ----------
+function playerByKey(k){ return players.find(p => p.nameKey === k); }
+async function addName(){
+  const inp = $('addName');
+  const clean = cleanName(inp.value);
+  if (roster.some(n => nameKey(n) === nameKey(clean))) throw new Error(clean + ' is already on the list.');
+  await updateDoc(rosterRef, { names: arrayUnion(clean) });
+  inp.value = ''; keep.addName = '';
+}
+async function removeName(n){
+  if (playerByKey(nameKey(n))) throw new Error(n + ' has already joined. Release them first.');
+  await updateDoc(rosterRef, { names: roster.filter(x => x !== n) });
+}
+async function releasePlayer(n){
+  if (S.status !== 'LOBBY') throw new Error('Names can only be released before the game starts.');
+  const p = playerByKey(nameKey(n));
+  if (!p) return;
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'players', p.id));
+  batch.delete(doc(db, 'names', S.gameId + '_' + p.nameKey));
+  await batch.commit();
+}
+async function replaceList(){
+  const names = parseNames($('paste').value);
+  if (!names.length) throw new Error('Paste at least one name (one per line).');
+  // keep anyone who already joined, even if missing from the pasted list
+  players.forEach(p => { if (!names.some(n => nameKey(n) === p.nameKey)) names.push(p.name); });
+  await setDoc(rosterRef, { names });
+  $('paste').value = ''; keep.paste = '';
+  toast('Player list updated: ' + names.length + ' names.');
+}
+
 async function resetGame(){
   await setDoc(stateRef, newState());
   // clean up old players / names / answers
@@ -264,6 +316,36 @@ function playerPanel(){
   });
   return html + '</div></div>';
 }
+function rosterPanel(){
+  const lobby = S.status === 'LOBBY';
+  const list = sortNames(roster);
+  const joined = list.filter(n => playerByKey(nameKey(n))).length;
+  let html = '<div class="card"><h3>Player list ('+list.length+')</h3><p class="mut" style="font-size:13px;margin-top:2px">'+joined+' joined · '+(list.length-joined)+' available</p>'+
+    '<div class="addrow"><input id="addName" placeholder="Add a name" maxlength="30"><button class="btn btn-gold" data-act id="addBtn">Add</button></div><div class="plist">';
+  if (!list.length) html += '<p class="mut" style="padding:8px">No names yet. Add or paste names.</p>';
+  list.forEach(n => {
+    const p = playerByKey(nameKey(n));
+    html += '<div class="rrow"><span>'+esc(n)+'</span><span class="acts">'+
+      (p ? '<span class="tag ALIVE">JOINED</span>'+(lobby ? '<button class="mini" data-act data-rel="'+esc(n)+'">Release</button>' : '')
+         : '<span class="tag" style="color:var(--mut)">available</span><button class="mini red" data-act data-rem="'+esc(n)+'">Remove</button>')+
+      '</span></div>';
+  });
+  html += '</div><details id="pasteBox"'+(keep.pasteOpen?' open':'')+'><summary>Paste a whole list (replaces the list)</summary>'+
+    '<textarea id="paste" placeholder="One name per line"></textarea>'+
+    '<button class="btn btn-ghost" style="width:100%;margin-top:8px" data-act id="pasteBtn">Replace list</button></details></div>';
+  return html;
+}
+const keep = { addName: '', paste: '', pasteOpen: false, focus: '' };
+function saveInputs(){
+  ['addName', 'paste'].forEach(id => { const e = $(id); if (e) keep[id] = e.value; });
+  const pb = $('pasteBox'); if (pb) keep.pasteOpen = pb.open;
+  keep.focus = document.activeElement && document.activeElement.id || '';
+}
+function restoreInputs(){
+  ['addName', 'paste'].forEach(id => { const e = $(id); if (e) e.value = keep[id]; });
+  if (keep.focus && $(keep.focus)) $(keep.focus).focus();
+}
+
 function tilesHtml(choices, counts, drawn){
   const cols = choices.length <= 4 ? choices.length : Math.ceil(choices.length/2);
   let html = '<div class="tiles" id="tiles" style="grid-template-columns:repeat('+cols+',1fr)">';
@@ -324,9 +406,16 @@ function render(){
     }
   }
 
-  $('root').innerHTML = header() + '<div class="main"><div class="card stage">'+stage+'</div>'+playerPanel()+'</div>';
-  bind('resetBtn', () => run(resetGame, 'Reset the game? This clears all players and answers.'));
-  bind('newBtn', () => run(resetGame, 'Start a new game? This clears all players and answers.'));
+  saveInputs();
+  $('root').innerHTML = header() + '<div class="main"><div class="card stage">'+stage+'</div>'+(S.status === 'LOBBY' ? rosterPanel() : playerPanel())+'</div>';
+  restoreInputs();
+  bind('addBtn', () => run(addName));
+  if ($('addName')) $('addName').addEventListener('keydown', e => { if (e.key === 'Enter') run(addName); });
+  bind('pasteBtn', () => run(replaceList, 'Replace the whole player list with the pasted names?'));
+  document.querySelectorAll('[data-rel]').forEach(b => b.onclick = () => run(() => releasePlayer(b.getAttribute('data-rel')), 'Release ' + b.getAttribute('data-rel') + '? Their phone goes back to the name list.'));
+  document.querySelectorAll('[data-rem]').forEach(b => b.onclick = () => run(() => removeName(b.getAttribute('data-rem')), 'Remove ' + b.getAttribute('data-rem') + ' from the list?'));
+  bind('resetBtn', () => run(resetGame, 'Reset the game? This clears joined players and answers. The name list is kept.'));
+  bind('newBtn', () => run(resetGame, 'Start a new game? This clears joined players and answers. The name list is kept.'));
   bind('outBtn', () => signOut(auth));
   bind('startBtn', () => run(startGame, 'Start the game? Registration will close.'));
   bind('nextBtn', () => run(nextQuestion));
