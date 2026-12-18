@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raffle Game - Admin</title>
+<style>
+  :root{--bg1:#1b1145;--bg2:#3a1c71;--gold:#ffc83d;--card:rgba(255,255,255,.07);--line:rgba(255,255,255,.15);--mut:#c9c3e6;--red:#ff4d6d;--grn:#2ecc71}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;min-height:100vh;
+    background:radial-gradient(circle at 15% 0%,#5b2ca0 0%,transparent 45%),linear-gradient(160deg,var(--bg1),var(--bg2)) fixed;}
+  .top{display:flex;align-items:center;justify-content:space-between;padding:14px 24px;border-bottom:1px solid var(--line);gap:12px;flex-wrap:wrap}
+  .top h1{font-size:26px;color:var(--gold);letter-spacing:1px}
+  .stats{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 14px;font-size:14px}
+  .stat b{color:var(--gold);font-size:18px}
+  .btn{padding:12px 20px;border:0;border-radius:12px;font-size:16px;font-weight:800;cursor:pointer}
+  .btn-gold{background:var(--gold);color:#2a1660;box-shadow:0 4px 0 #b98a12}
+  .btn-ghost{background:transparent;color:#fff;border:2px solid var(--line)}
+  .btn-red{background:transparent;color:var(--red);border:2px solid var(--red)}
+  .btn-xl{font-size:24px;padding:18px 40px;border-radius:16px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .main{display:grid;grid-template-columns:1fr 320px;gap:20px;padding:20px 24px}
+  @media(max-width:900px){.main{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:24px}
+  .center{text-align:center}
+  .mut{color:var(--mut)}
+  .stage{min-height:72vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+  .q{font-size:48px;font-weight:900;margin:10px 0 18px;text-shadow:0 3px 0 rgba(0,0,0,.3)}
+  .round{display:inline-block;padding:6px 16px;border-radius:99px;background:rgba(255,255,255,.12);font-weight:800;letter-spacing:1px}
+  .timer{font-size:120px;font-weight:900;color:var(--gold);line-height:1}
+  .timer.low{color:var(--red)}
+  .tiles{display:grid;gap:14px;width:100%;max-width:1100px;margin-top:20px}
+  .tile{border-radius:18px;padding:26px 10px;font-size:28px;font-weight:900;box-shadow:0 6px 0 rgba(0,0,0,.3);transition:transform .1s,opacity .2s}
+  .tile .cnt{display:block;font-size:16px;font-weight:700;opacity:.9;margin-top:6px}
+  .tile.hl{transform:scale(1.08);outline:6px solid #fff}
+  .tile.dim{opacity:.25}
+  .tile.win{outline:6px solid var(--gold);transform:scale(1.08)}
+  .qr{background:#fff;padding:14px;border-radius:16px;display:inline-block}
+  .qr img{display:block;width:280px;height:280px}
+  .url{font-size:13px;word-break:break-all;margin-top:10px;color:var(--mut)}
+  .plist{max-height:65vh;overflow:auto;margin-top:10px}
+  .p{display:flex;justify-content:space-between;padding:8px 10px;border-radius:10px;font-size:15px}
+  .p:nth-child(odd){background:rgba(255,255,255,.04)}
+  .tag{font-size:11px;font-weight:800;padding:2px 8px;border-radius:99px}
+  .tag.ALIVE{background:rgba(46,204,113,.2);color:var(--grn)}
+  .tag.OUT{background:rgba(255,77,109,.18);color:var(--red)}
+  .tag.WINNER{background:var(--gold);color:#2a1660}
+  .drawn{display:inline-block;padding:14px 40px;border-radius:18px;font-size:54px;font-weight:900;background:var(--gold);color:#2a1660;margin:10px 0}
+  .winner{font-size:72px;font-weight:900;color:var(--gold);text-shadow:0 4px 0 rgba(0,0,0,.35);margin:10px 0}
+  .actions{margin-top:26px;display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+  .elim{margin-top:14px;max-width:900px;color:var(--mut);font-size:15px}
+  .login{max-width:380px;margin:12vh auto}
+  input{width:100%;padding:14px;border-radius:12px;border:2px solid var(--line);background:rgba(0,0,0,.25);color:#fff;font-size:17px;outline:none;margin-top:12px}
+  .toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:#ff4d6d;color:#fff;padding:12px 18px;border-radius:12px;font-weight:600;display:none;z-index:9;max-width:90%}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--grn);box-shadow:0 0 6px var(--grn);margin-right:6px}
+  .dot.off{background:var(--red);box-shadow:0 0 6px var(--red)}
+</style>
+</head>
+<body>
+<div id="root"><div class="card login center"><p class="mut">Loading…</p></div></div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, collection, query, where, onSnapshot, getDocs, setDoc, updateDoc, writeBatch, serverTimestamp }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { firebaseConfig, ANSWER_SECONDS } from "./js/firebase-config.js";
+import { QUESTIONS } from "./js/questions.js";
+import { pickQuestion, computeResult, newGameId, COLORS, esc } from "./js/game-logic.js";
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const stateRef = doc(db, 'game', 'state');
+
+let S = null, players = [], answered = 0, live = false;
+let unsubState = null, unsubPlayers = null, unsubAnswers = null, playersFor = '', answersFor = '';
+let busy = false, animating = false, timerInt = null, syncTimer = null;
+
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',4500); }
+function friendly(e){
+  const c = e && e.code || '';
+  if (c === 'permission-denied') return 'Permission denied. Check that your admin email is set in the Firestore rules.';
+  if (c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/user-not-found' || c === 'auth/invalid-email') return 'Wrong email or password.';
+  return (e && e.message) || String(e);
+}
+function endsAt(){ return S && S.startedAt ? S.startedAt.toMillis() + (S.durationMs || 10000) : 0; }
+function aliveList(){ return players.filter(p => p.status === 'ALIVE'); }
+function newState(){
+  return { gameId: newGameId(), status: 'LOBBY', round: 0, question: null, startedAt: null,
+    durationMs: ANSWER_SECONDS * 1000, lastResult: null, winner: null, used: [], totalPlayers: 0, aliveCount: 0 };
+}
+function playerUrl(){ return new URL('./', location.href).href; }
+
+// ---------- login ----------
+onAuthStateChanged(auth, user => {
+  if (user && user.email) startListening();
+  else { stopListening(); showLogin(); }
+});
+function showLogin(){
+  $('root').innerHTML = '<div class="card login center"><h1 style="color:var(--gold)">🎉 Admin</h1><p class="mut">Sign in with your admin account</p>'+
+    '<input id="em" type="email" placeholder="Email" autocomplete="username">'+
+    '<input id="pw" type="password" placeholder="Password" autocomplete="current-password">'+
+    '<button class="btn btn-gold" style="width:100%;margin-top:14px" id="loginBtn">Sign in</button></div>';
+  $('loginBtn').onclick = doLogin;
+  $('pw').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+}
+async function doLogin(){
+  const b = $('loginBtn'); b.disabled = true; b.textContent = 'Signing in…';
+  try { await signInWithEmailAndPassword(auth, $('em').value.trim(), $('pw').value); }
+  catch (e) { toast(friendly(e)); b.disabled = false; b.textContent = 'Sign in'; }
+}
+
+// ---------- listeners ----------
+function startListening(){
+  if (unsubState) return;
+  unsubState = onSnapshot(stateRef, async snap => {
+    live = true;
+    if (!snap.exists()) {
+      try { await setDoc(stateRef, newState()); } catch (e) { toast(friendly(e)); }
+      return;
+    }
+    S = snap.data({ serverTimestamps: 'estimate' });
+    watchPlayers(); watchAnswers();
+    render();
+  }, err => { live = false; toast(friendly(err)); render(); });
+}
+function stopListening(){
+  [unsubState, unsubPlayers, unsubAnswers].forEach(u => u && u());
+  unsubState = unsubPlayers = unsubAnswers = null; playersFor = answersFor = ''; S = null; players = [];
+}
+function watchPlayers(){
+  if (playersFor === S.gameId) return;
+  playersFor = S.gameId; players = [];
+  if (unsubPlayers) unsubPlayers();
+  unsubPlayers = onSnapshot(query(collection(db, 'players'), where('gameId', '==', S.gameId)), snap => {
+    players = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    syncCounts();
+    render();
+  }, err => toast(friendly(err)));
+}
+function watchAnswers(){
+  const key = (S.status === 'QUESTION' || S.status === 'DRAWING') ? S.gameId + '_' + S.round : '';
+  if (answersFor === key) return;
+  answersFor = key; answered = 0;
+  if (unsubAnswers) { unsubAnswers(); unsubAnswers = null; }
+  if (!key) return;
+  unsubAnswers = onSnapshot(query(collection(db, 'answers'), where('gameId', '==', S.gameId), where('round', '==', S.round)), snap => {
+    answered = snap.size; const a = $('answered'); if (a) a.textContent = answered;
+  }, err => toast(friendly(err)));
+}
+// Keeps the player counts on the state doc so phones can show "X of Y players"
+function syncCounts(){
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    if (!S || S.status !== 'LOBBY') return;
+    const n = players.length;
+    if (S.totalPlayers !== n || S.aliveCount !== n) updateDoc(stateRef, { totalPlayers: n, aliveCount: n }).catch(e => toast(friendly(e)));
+  }, 1200);
+}
+
+// ---------- actions ----------
+async function run(fn, confirmMsg){
+  if (busy || animating) return;
+  if (confirmMsg && !confirm(confirmMsg)) return;
+  busy = true; setButtons();
+  try { await fn(); } catch (e) { toast(friendly(e)); }
+  finally { busy = false; setButtons(); }
+}
+function setButtons(){ document.querySelectorAll('button[data-act]').forEach(b => { b.disabled = busy || animating || b.hasAttribute('data-locked'); }); }
+
+async function startGame(){
+  if (S.status !== 'LOBBY') throw new Error('Game already started.');
+  if (players.length < 2) throw new Error('Need at least 2 players to start.');
+  await updateDoc(stateRef, { status: 'READY', totalPlayers: players.length, aliveCount: players.length });
+}
+
+async function nextQuestion(){
+  if (S.status !== 'READY' && S.status !== 'RESULT') throw new Error('Cannot show a new question right now.');
+  const alive = aliveList().length;
+  if (alive < 2) throw new Error('Not enough players left.');
+  const pick = pickQuestion(QUESTIONS, S.used, alive);
+  await updateDoc(stateRef, {
+    status: 'QUESTION', round: S.round + 1, question: pick.question, used: pick.used,
+    startedAt: serverTimestamp(), durationMs: ANSWER_SECONDS * 1000, aliveCount: alive
+  });
+}
+
+async function draw(){
+  if (S.status !== 'QUESTION') throw new Error('No active question to draw.');
+  if (Date.now() < endsAt()) throw new Error('Wait for the countdown to finish.');
+  const gameId = S.gameId, round = S.round, q = S.question;
+  // 1) lock answers, then give in-flight taps a moment to land
+  await updateDoc(stateRef, { status: 'DRAWING' });
+  await sleep(1500);
+  // 2) read final answers from the server
+  const snap = await getDocs(query(collection(db, 'answers'), where('gameId', '==', gameId), where('round', '==', round)));
+  const answers = {};
+  snap.forEach(d => { const a = d.data(); answers[gameId + '_' + a.uid] = a.choice; });
+  const alive = aliveList();
+  const drawn = q.choices[Math.floor(Math.random() * q.choices.length)];
+  const r = computeResult(alive, answers, q.choices, drawn);
+  // 3) save everything in one batch
+  const batch = writeBatch(db);
+  r.eliminated.forEach(p => batch.update(doc(db, 'players', p.id), { status: 'OUT', outRound: round }));
+  if (r.winner) batch.update(doc(db, 'players', r.winner.id), { status: 'WINNER' });
+  const lastResult = {
+    round, drawn, counts: q.choices.map(c => ({ c, n: r.counts[c] })), noAnswer: r.noAnswer,
+    voided: r.voided, reason: r.reason, advanced: r.advanced, eliminated: r.eliminated.length,
+    eliminatedNames: r.eliminated.slice(0, 60).map(p => p.name)
+  };
+  batch.set(doc(db, 'rounds', gameId + '_' + round), {
+    gameId, round, question: q.question, choices: q.choices, drawn, aliveBefore: alive.length,
+    advanced: r.advanced, eliminatedNames: r.eliminated.map(p => p.name), voided: r.voided,
+    winner: r.winner ? r.winner.name : null, at: serverTimestamp()
+  });
+  batch.update(stateRef, {
+    status: r.winner ? 'FINISHED' : 'RESULT', lastResult, winner: r.winner ? r.winner.name : null,
+    aliveCount: r.winner ? 1 : r.advanced
+  });
+  animating = true; setButtons();
+  await batch.commit();
+  animateDraw(q, drawn, round);
+}
+
+async function resetGame(){
+  await setDoc(stateRef, newState());
+  // clean up old players / names / answers
+  for (const name of ['players', 'names', 'answers']) {
+    const snap = await getDocs(collection(db, name));
+    let batch = writeBatch(db), n = 0;
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
+      if (++n === 400) { await batch.commit(); batch = writeBatch(db); n = 0; }
+    }
+    if (n) await batch.commit();
+  }
+}
+
+// ---------- render ----------
+function header(){
+  const label = {LOBBY:'Registration open',READY:'Game started',QUESTION:'Question live',DRAWING:'Drawing',RESULT:'Result',FINISHED:'Finished'}[S.status] || S.status;
+  const aliveNow = players.filter(p => p.status === 'ALIVE' || p.status === 'WINNER').length;
+  return '<div class="top"><h1>🎉 RAFFLE GAME</h1><div class="stats">'+
+    '<div class="stat"><span class="dot'+(live?'':' off')+'"></span>'+(live?'Live':'Offline')+'</div>'+
+    '<div class="stat">Status <b>'+label+'</b></div>'+
+    '<div class="stat">Round <b>'+S.round+'</b></div>'+
+    '<div class="stat">Players in <b>'+aliveNow+'</b> / '+players.length+'</div></div>'+
+    '<div style="display:flex;gap:10px"><button class="btn btn-red" data-act id="resetBtn">Reset</button>'+
+    '<button class="btn btn-ghost" id="outBtn">Sign out</button></div></div>';
+}
+function playerPanel(){
+  const order = {WINNER:0, ALIVE:1, OUT:2};
+  const ps = players.slice().sort((a,b) => (order[a.status]-order[b.status]) || a.name.localeCompare(b.name));
+  let html = '<div class="card"><h3>Players ('+ps.length+')</h3><div class="plist">';
+  if (!ps.length) html += '<p class="mut" style="padding:8px">No players yet.</p>';
+  ps.forEach(p => {
+    const t = p.status === 'OUT' ? 'OUT R'+p.outRound : p.status;
+    html += '<div class="p"><span>'+esc(p.name)+'</span><span class="tag '+p.status+'">'+t+'</span></div>';
+  });
+  return html + '</div></div>';
+}
+function tilesHtml(choices, counts, drawn){
+  const cols = choices.length <= 4 ? choices.length : Math.ceil(choices.length/2);
+  let html = '<div class="tiles" id="tiles" style="grid-template-columns:repeat('+cols+',1fr)">';
+  choices.forEach((c,i) => {
+    const cls = drawn ? (c === drawn ? ' win' : ' dim') : '';
+    const n = counts ? (counts.find(x => x.c === c) || {n:0}).n : null;
+    html += '<div class="tile'+cls+'" style="background:'+COLORS[i%COLORS.length]+'">'+esc(c)+
+      (counts ? '<span class="cnt">'+n+' picked</span>' : '')+'</div>';
+  });
+  return html + '</div>';
+}
+
+function render(){
+  if (animating) return;
+  clearInterval(timerInt);
+  if (!S) { $('root').innerHTML = '<div class="card login center"><p class="mut">Loading game…</p></div>'; return; }
+  let stage = '';
+  const aliveNow = aliveList().length;
+
+  if (S.status === 'LOBBY') {
+    const qr = 'https://api.qrserver.com/v1/create-qr-code/?size=560x560&margin=0&data=' + encodeURIComponent(playerUrl());
+    stage = '<h2 style="font-size:40px">Scan to join!</h2><p class="mut" style="margin-bottom:16px">Register your name on your phone</p>'+
+      '<div class="qr"><img src="'+qr+'" alt="QR code"></div><div class="url">'+esc(playerUrl())+'</div>'+
+      '<div style="font-size:30px;font-weight:900;margin-top:16px"><span style="color:var(--gold)">'+players.length+'</span> players joined</div>'+
+      '<div class="actions"><button class="btn btn-gold btn-xl" data-act id="startBtn">▶ Start Game</button></div>';
+  }
+  else if (S.status === 'READY') {
+    stage = '<div style="font-size:90px">🚀</div><h2 style="font-size:44px">Registration closed</h2>'+
+      '<p class="mut" style="font-size:20px">'+aliveNow+' players are playing. Ready for the first question?</p>'+
+      '<div class="actions"><button class="btn btn-gold btn-xl" data-act id="nextBtn">Show First Question</button></div>';
+  }
+  else if (S.status === 'QUESTION' || S.status === 'DRAWING') {
+    const left = Math.max(0, Math.min(S.durationMs/1000, Math.ceil((endsAt() - Date.now())/1000)));
+    const drawing = S.status === 'DRAWING';
+    stage = '<span class="round">ROUND '+S.round+'</span><div class="q">'+esc(S.question.question)+'</div>'+
+      '<div class="timer" id="tm" style="'+(left<=0?'font-size:72px':'')+'">'+(drawing ? '🎲' : (left>0 ? left : "TIME'S UP!"))+'</div>'+
+      '<p class="mut" style="font-size:18px;margin-top:8px">Answered: <b style="color:#fff" id="answered">'+answered+'</b> / '+aliveNow+'</p>'+
+      tilesHtml(S.question.choices, null, null)+
+      '<div class="actions"><button class="btn btn-gold btn-xl" id="drawBtn" data-act '+((left>0||drawing)?'data-locked disabled':'')+'>'+(drawing?'Drawing…':'🎲 Draw Answer')+'</button></div>';
+  }
+  else if (S.status === 'RESULT' || S.status === 'FINISHED') {
+    const r = S.lastResult, q = S.question;
+    if (S.status === 'FINISHED') {
+      stage = '<div style="font-size:100px">🏆</div><p class="mut" style="font-size:24px">The winner is</p>'+
+        '<div class="winner">'+esc(S.winner)+'</div>'+
+        '<p class="mut">Final pick: <b style="color:#fff">'+esc(r.drawn)+'</b> in round '+r.round+'</p>'+
+        '<div class="actions"><button class="btn btn-ghost" data-act id="newBtn">New Game</button></div>';
+    } else {
+      const msg = r.voided
+        ? '<h2 style="font-size:34px">🔁 '+esc(r.reason)+'</h2>'
+        : '<h2 style="font-size:34px"><span style="color:var(--grn)">'+r.advanced+' advance</span> · <span style="color:var(--red)">'+r.eliminated+' eliminated</span></h2>';
+      stage = '<span class="round">ROUND '+r.round+' RESULT</span><div class="q" style="font-size:34px">'+esc(q.question)+'</div>'+
+        '<p class="mut" style="font-size:20px">The system picked</p><div class="drawn">'+esc(r.drawn)+'</div>'+msg+
+        (r.noAnswer ? '<p class="mut">'+r.noAnswer+' player(s) did not answer</p>' : '')+
+        tilesHtml(q.choices, r.counts, r.drawn)+
+        (r.eliminatedNames && r.eliminatedNames.length ? '<div class="elim">Out: '+r.eliminatedNames.map(esc).join(', ')+'</div>' : '')+
+        '<div class="actions"><button class="btn btn-gold btn-xl" data-act id="nextBtn">Next Question ▶</button></div>';
+    }
+  }
+
+  $('root').innerHTML = header() + '<div class="main"><div class="card stage">'+stage+'</div>'+playerPanel()+'</div>';
+  bind('resetBtn', () => run(resetGame, 'Reset the game? This clears all players and answers.'));
+  bind('newBtn', () => run(resetGame, 'Start a new game? This clears all players and answers.'));
+  bind('outBtn', () => signOut(auth));
+  bind('startBtn', () => run(startGame, 'Start the game? Registration will close.'));
+  bind('nextBtn', () => run(nextQuestion));
+  bind('drawBtn', () => run(draw));
+  setButtons();
+
+  if (S.status === 'QUESTION') {
+    timerInt = setInterval(() => {
+      const l = Math.max(0, Math.min(S.durationMs/1000, Math.ceil((endsAt() - Date.now())/1000)));
+      const tm = $('tm'); if (!tm) { clearInterval(timerInt); return; }
+      tm.textContent = l; tm.className = 'timer' + (l <= 3 ? ' low' : '');
+      if (l <= 0) {
+        clearInterval(timerInt);
+        tm.textContent = "TIME'S UP!"; tm.style.fontSize = '72px';
+        const b = $('drawBtn'); if (b) { b.removeAttribute('data-locked'); setButtons(); }
+      }
+    }, 200);
+  }
+}
+function bind(id, fn){ const b = $(id); if (b) b.onclick = fn; }
+
+// ---------- draw animation ----------
+function animateDraw(q, drawn, round){
+  const stage = document.querySelector('.stage');
+  if (!stage) { animating = false; render(); return; }
+  stage.innerHTML = '<span class="round">ROUND '+round+'</span><div class="q">'+esc(q.question)+'</div>'+
+    '<p class="mut" style="font-size:22px">Drawing…</p>' + tilesHtml(q.choices, null, null);
+  const tiles = document.querySelectorAll('#tiles .tile');
+  const target = q.choices.indexOf(drawn), steps = q.choices.length * 3 + target + 1;
+  let i = 0, delay = 70;
+  (function tick(){
+    tiles.forEach(t => t.classList.remove('hl'));
+    tiles[i % tiles.length].classList.add('hl');
+    i++;
+    if (i < steps) { delay = Math.min(420, delay * 1.09); setTimeout(tick, delay); }
+    else setTimeout(() => { animating = false; render(); }, 700);
+  })();
+}
+</script>
+</body>
+</html>

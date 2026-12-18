@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Raffle Game</title>
+<style>
+  :root{--bg1:#1b1145;--bg2:#3a1c71;--gold:#ffc83d;--card:rgba(255,255,255,.08);--line:rgba(255,255,255,.15);--mut:#c9c3e6;--red:#ff4d6d;--grn:#2ecc71}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;min-height:100vh;
+    background:radial-gradient(circle at 20% 0%,#5b2ca0 0%,transparent 45%),linear-gradient(160deg,var(--bg1),var(--bg2)) fixed;}
+  .wrap{max-width:480px;margin:0 auto;padding:18px 16px 40px}
+  .brand{text-align:center;margin:6px 0 16px}
+  .brand h1{font-size:26px;letter-spacing:1px;color:var(--gold);text-shadow:0 3px 0 rgba(0,0,0,.35)}
+  .brand p{color:var(--mut);font-size:13px;margin-top:2px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px;margin-bottom:14px}
+  .center{text-align:center}
+  h2{font-size:22px;margin-bottom:8px}
+  .mut{color:var(--mut);font-size:14px}
+  input{width:100%;padding:14px;border-radius:12px;border:2px solid var(--line);background:rgba(0,0,0,.25);color:#fff;font-size:18px;outline:none}
+  input:focus{border-color:var(--gold)}
+  .btn{display:block;width:100%;padding:15px;border:0;border-radius:14px;font-size:17px;font-weight:700;cursor:pointer;margin-top:12px}
+  .btn-gold{background:var(--gold);color:#2a1660;box-shadow:0 4px 0 #b98a12}
+  .btn-ghost{background:transparent;color:#fff;border:2px solid var(--line)}
+  .btn:disabled{opacity:.5}
+  .pill{display:inline-block;padding:5px 12px;border-radius:99px;font-size:12px;font-weight:700;background:rgba(255,255,255,.12);margin-bottom:10px}
+  .q{font-size:24px;font-weight:800;margin:6px 0 4px}
+  .timer{font-size:54px;font-weight:900;color:var(--gold);line-height:1;margin:6px 0}
+  .timer.low{color:var(--red)}
+  .choices{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+  .choice{padding:20px 8px;border:0;border-radius:14px;color:#fff;font-size:17px;font-weight:800;cursor:pointer;box-shadow:0 4px 0 rgba(0,0,0,.3);min-height:72px}
+  .choice:active{transform:translateY(2px)}
+  .choice.sel{outline:4px solid #fff}
+  .choice:disabled{opacity:.6}
+  .big{font-size:60px;margin:6px 0}
+  .ok{color:var(--grn)} .bad{color:var(--red)}
+  .drawn{display:inline-block;margin-top:8px;padding:10px 22px;border-radius:14px;font-size:24px;font-weight:900;background:var(--gold);color:#2a1660}
+  .toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:#ff4d6d;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;font-weight:600;display:none;z-index:9;max-width:90%;text-align:center}
+  .row{display:flex;gap:8px}
+  .name{font-size:22px;font-weight:800;color:var(--gold)}
+  .spin{display:inline-block;width:18px;height:18px;border:3px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:s 1s linear infinite;vertical-align:middle}
+  .dice{display:inline-block;animation:r .8s linear infinite}
+  @keyframes s{to{transform:rotate(360deg)}}
+  @keyframes r{to{transform:rotate(360deg)}}
+  .live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);margin-top:6px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--grn);box-shadow:0 0 6px var(--grn)}
+  .dot.off{background:var(--red);box-shadow:0 0 6px var(--red)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><h1>🎉 RAFFLE GAME</h1><p>Pick right, stay in, win the prize!</p>
+    <div class="live"><span class="dot" id="dot"></span><span id="liveTxt">Connecting…</span></div></div>
+  <div id="app"><div class="card center"><span class="spin"></span> <span class="mut">Loading…</span></div></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, getDoc, onSnapshot, writeBatch, setDoc, updateDoc, serverTimestamp }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { firebaseConfig } from "./js/firebase-config.js";
+import { cleanName, nameKey, COLORS, esc } from "./js/game-logic.js";
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const stateRef = doc(db, 'game', 'state');
+
+let uid = null, S = null, me = null, myAnswer = null, answerFor = '';
+let unsubMe = null, meKey = '', timerInt = null, editing = false, working = false, meLoaded = false;
+
+const $ = id => document.getElementById(id);
+function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',3500); }
+function setLive(ok, txt){ $('dot').className = 'dot' + (ok ? '' : ' off'); $('liveTxt').textContent = txt; }
+function friendly(e){
+  const code = e && e.code || '';
+  if (code === 'permission-denied') return 'Not allowed right now. The game may have moved on.';
+  if (code === 'unavailable') return 'Connection problem. Please check your internet.';
+  return (e && e.message) || String(e);
+}
+function endsAt(){ return S && S.startedAt ? S.startedAt.toMillis() + (S.durationMs || 10000) : 0; }
+
+// ---------- auth + listeners ----------
+onAuthStateChanged(auth, user => {
+  if (!user) return;
+  uid = user.uid;
+  onSnapshot(stateRef, snap => {
+    S = snap.exists() ? snap.data({ serverTimestamps: 'estimate' }) : null;
+    setLive(true, 'Live');
+    watchMe();
+    loadMyAnswer();
+    render();
+  }, err => { setLive(false, 'Offline'); toast(friendly(err)); });
+});
+signInAnonymously(auth).catch(e => { setLive(false, 'Offline'); toast('Sign-in failed: ' + friendly(e)); });
+
+function watchMe(){
+  const key = S ? S.gameId + '_' + uid : '';
+  if (key === meKey) return;
+  meKey = key; me = null; meLoaded = false;
+  if (unsubMe) { unsubMe(); unsubMe = null; }
+  if (!key) return;
+  unsubMe = onSnapshot(doc(db, 'players', key), snap => {
+    me = snap.exists() ? snap.data() : null;
+    meLoaded = true;
+    render();
+  }, err => toast(friendly(err)));
+}
+
+async function loadMyAnswer(){
+  if (!S || !S.round || S.status === 'LOBBY' || S.status === 'READY') { myAnswer = null; answerFor = ''; return; }
+  const key = S.gameId + '_' + S.round + '_' + uid;
+  if (key === answerFor) return;
+  answerFor = key; myAnswer = null;
+  try {
+    const snap = await getDoc(doc(db, 'answers', key));
+    if (answerFor === key && snap.exists()) { myAnswer = snap.data().choice; render(); }
+  } catch (e) { /* not answered yet */ }
+}
+
+// ---------- render ----------
+function render(){
+  clearInterval(timerInt);
+  const el = $('app');
+  if (!S) { el.innerHTML = '<div class="card center"><div class="big">⏳</div><h2>Game not ready yet</h2><p class="mut">Please wait for the host to open the game.</p></div>'; return; }
+  if (!meLoaded) { el.innerHTML = '<div class="card center"><span class="spin"></span> <span class="mut">Loading…</span></div>'; return; }
+
+  // Not registered
+  if (!me) {
+    if (S.status === 'LOBBY') {
+      if ($('joinForm')) return; // don't wipe what the user is typing
+      el.innerHTML = '<div class="card" id="joinForm"><h2>Join the game</h2><p class="mut">Enter your name to register.</p>'+
+        '<div style="margin-top:14px"><input id="nm" maxlength="30" placeholder="Your name" autocomplete="off"></div>'+
+        '<button class="btn btn-gold" id="joinBtn">Join</button></div>';
+      $('joinBtn').onclick = doJoin;
+      $('nm').addEventListener('keydown', e => { if (e.key === 'Enter') doJoin(); });
+    } else {
+      el.innerHTML = '<div class="card center"><div class="big">🔒</div><h2>Registration closed</h2><p class="mut">The game has already started.</p></div>';
+    }
+    return;
+  }
+
+  const head = '<div class="card center"><div class="mut">Player</div><div class="name">'+esc(me.name)+'</div>'+
+    '<div class="mut" style="margin-top:4px">'+(S.aliveCount||0)+' of '+(S.totalPlayers||0)+' players still in</div></div>';
+
+  if (S.status === 'LOBBY') {
+    if (editing) {
+      if ($('editForm')) return;
+      el.innerHTML = '<div class="card" id="editForm"><h2>Edit your name</h2>'+
+        '<div style="margin-top:10px"><input id="nm" maxlength="30" value="'+esc(me.name)+'"></div>'+
+        '<div class="row"><button class="btn btn-ghost" id="cancelBtn">Cancel</button>'+
+        '<button class="btn btn-gold" id="saveBtn">Save</button></div></div>';
+      $('cancelBtn').onclick = () => { editing = false; render(); };
+      $('saveBtn').onclick = doEdit;
+      $('nm').focus();
+      return;
+    }
+    el.innerHTML = head + '<div class="card center"><div class="big">⏳</div><h2>You\'re in!</h2>'+
+      '<p class="mut">Waiting for the host to start the game. Keep this page open.</p>'+
+      '<button class="btn btn-ghost" id="editBtn">✏️ Edit name</button></div>';
+    $('editBtn').onclick = () => { editing = true; render(); };
+    return;
+  }
+  editing = false;
+
+  if (me.status === 'WINNER') {
+    el.innerHTML = head + '<div class="card center"><div class="big">🏆</div><h2 class="ok">YOU WON!</h2>'+
+      '<p class="mut">Congratulations! Please approach the host to claim your prize.</p></div>';
+    return;
+  }
+  if (S.status === 'FINISHED') {
+    el.innerHTML = head + '<div class="card center"><div class="big">🎊</div><h2>Game over</h2>'+
+      '<p class="mut">The winner is</p><div class="drawn">'+esc(S.winner)+'</div></div>';
+    return;
+  }
+  if (me.status === 'OUT' && !(S.status === 'RESULT' && me.outRound === S.round)) {
+    el.innerHTML = head + '<div class="card center"><div class="big">😢</div><h2>You\'re out</h2>'+
+      '<p class="mut">Eliminated in round '+esc(me.outRound)+'. Thanks for playing! Keep watching the big screen.</p></div>';
+    return;
+  }
+  if (S.status === 'READY') {
+    el.innerHTML = head + '<div class="card center"><div class="big">🚀</div><h2>Game started!</h2>'+
+      '<p class="mut">Get ready. The first question will appear here automatically.</p></div>';
+    return;
+  }
+  if (S.status === 'QUESTION' || S.status === 'DRAWING') {
+    const q = S.question;
+    let html = head + '<div class="card center"><span class="pill">ROUND '+S.round+'</span><div class="q">'+esc(q.question)+'</div>';
+    if (S.status === 'DRAWING') {
+      html += (myAnswer ? '<p class="mut" style="margin-top:8px">Your pick</p><div class="drawn">'+esc(myAnswer)+'</div>' : '<p class="bad" style="margin-top:8px">You did not answer</p>')+
+        '<div class="big"><span class="dice">🎲</span></div><h2>Drawing…</h2><p class="mut">Watch the big screen!</p></div>';
+      el.innerHTML = html; return;
+    }
+    if (myAnswer) {
+      html += '<p class="mut" style="margin-top:10px">Your pick</p><div class="drawn">'+esc(myAnswer)+'</div>'+
+        '<p class="mut" style="margin-top:14px">Locked in! Waiting for the draw…</p></div>';
+      el.innerHTML = html; return;
+    }
+    const left = Math.min(S.durationMs/1000, Math.ceil((endsAt() - Date.now())/1000));
+    if (left <= 0) {
+      el.innerHTML = html + '<div class="big">⌛</div><h2 class="bad">Time\'s up!</h2><p class="mut">Waiting for the draw…</p></div>';
+      return;
+    }
+    html += '<div class="timer" id="tm">'+left+'</div><div class="choices">';
+    q.choices.forEach((c,i) => { html += '<button class="choice" style="background:'+COLORS[i%COLORS.length]+'" data-c="'+esc(c)+'">'+esc(c)+'</button>'; });
+    el.innerHTML = html + '</div></div>';
+    el.querySelectorAll('.choice').forEach(b => b.onclick = () => pick(b.getAttribute('data-c'), b));
+    timerInt = setInterval(() => {
+      const l = Math.min(S.durationMs/1000, Math.ceil((endsAt() - Date.now())/1000));
+      const tm = $('tm'); if (!tm) { clearInterval(timerInt); return; }
+      if (l <= 0) { clearInterval(timerInt); if (!myAnswer && !working) render(); return; }
+      tm.textContent = l; tm.className = 'timer' + (l <= 3 ? ' low' : '');
+    }, 200);
+    return;
+  }
+  if (S.status === 'RESULT') {
+    const r = S.lastResult; let msg;
+    if (r.voided) msg = '<div class="big">🔁</div><h2>No one eliminated</h2><p class="mut">'+esc(r.reason)+'</p><p class="mut" style="margin-top:6px">You\'re still in! Get ready for the next question.</p>';
+    else if (me.status === 'OUT') msg = '<div class="big">😢</div><h2 class="bad">You\'re out!</h2><p class="mut">Your pick: '+esc(myAnswer || 'no answer')+'. Thanks for playing!</p>';
+    else msg = '<div class="big">🎉</div><h2 class="ok">You advance!</h2><p class="mut">'+r.advanced+' players left. Get ready for the next question.</p>';
+    el.innerHTML = head + '<div class="card center"><span class="pill">ROUND '+r.round+' RESULT</span>'+
+      '<p class="mut">The system picked</p><div class="drawn">'+esc(r.drawn)+'</div><div style="margin-top:14px">'+msg+'</div></div>';
+  }
+}
+
+// ---------- actions ----------
+async function doJoin(){
+  if (working) return;
+  const b = $('joinBtn');
+  let clean;
+  try { clean = cleanName($('nm').value); } catch (e) { toast(e.message); return; }
+  working = true; b.disabled = true; b.textContent = 'Joining…';
+  try {
+    if (S.status !== 'LOBBY') throw new Error('Registration is closed.');
+    const key = nameKey(clean);
+    const nameRef = doc(db, 'names', S.gameId + '_' + key);
+    if ((await getDoc(nameRef)).exists()) throw new Error('"' + clean + '" is already taken. Please add a last name or initial.');
+    const batch = writeBatch(db);
+    batch.set(nameRef, { uid, gameId: S.gameId });
+    batch.set(doc(db, 'players', S.gameId + '_' + uid), {
+      uid, gameId: S.gameId, name: clean, nameKey: key, status: 'ALIVE', outRound: 0, joinedAt: serverTimestamp()
+    });
+    await batch.commit();
+  } catch (e) {
+    toast(e.code === 'permission-denied' ? 'Could not join. The name may be taken or registration is closed.' : friendly(e));
+    b.disabled = false; b.textContent = 'Join';
+  } finally { working = false; }
+}
+
+async function doEdit(){
+  if (working) return;
+  const b = $('saveBtn');
+  let clean;
+  try { clean = cleanName($('nm').value); } catch (e) { toast(e.message); return; }
+  working = true; b.disabled = true; b.textContent = 'Saving…';
+  try {
+    const key = nameKey(clean), pRef = doc(db, 'players', S.gameId + '_' + uid);
+    if (key === me.nameKey) {
+      await updateDoc(pRef, { name: clean, nameKey: key });
+    } else {
+      const newRef = doc(db, 'names', S.gameId + '_' + key);
+      if ((await getDoc(newRef)).exists()) throw new Error('"' + clean + '" is already taken. Please add a last name or initial.');
+      const batch = writeBatch(db);
+      batch.set(newRef, { uid, gameId: S.gameId });
+      batch.delete(doc(db, 'names', S.gameId + '_' + me.nameKey));
+      batch.update(pRef, { name: clean, nameKey: key });
+      await batch.commit();
+    }
+    editing = false; render();
+  } catch (e) {
+    toast(e.code === 'permission-denied' ? 'Could not save. The name may be taken or the game has started.' : friendly(e));
+    b.disabled = false; b.textContent = 'Save';
+  } finally { working = false; }
+}
+
+async function pick(choice, btn){
+  if (working) return;
+  working = true;
+  document.querySelectorAll('.choice').forEach(x => x.disabled = true);
+  btn.classList.add('sel');
+  const key = S.gameId + '_' + S.round + '_' + uid;
+  try {
+    await setDoc(doc(db, 'answers', key), { uid, gameId: S.gameId, round: S.round, choice, at: serverTimestamp() });
+    answerFor = key; myAnswer = choice;
+  } catch (e) {
+    toast(e.code === 'permission-denied' ? "Too late! Time's up." : friendly(e));
+  } finally { working = false; render(); }
+}
+</script>
+</body>
+</html>
