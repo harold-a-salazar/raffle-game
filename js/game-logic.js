@@ -13,6 +13,18 @@ export function cleanName(name) {
 }
 export function nameKey(clean) { return clean.toLowerCase(); }
 
+/** Text with one name per line (or comma separated) -> clean, de-duplicated list. Bad lines are skipped. */
+export function parseNames(text) {
+  const out = [], seen = {};
+  String(text || '').split(/[\n,;]+/).forEach(line => {
+    let c; try { c = cleanName(line); } catch (e) { return; }
+    const k = nameKey(c);
+    if (!seen[k]) { seen[k] = true; out.push(c); }
+  });
+  return out;
+}
+export function sortNames(list) { return list.slice().sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })); }
+
 export function newGameId() {
   const chars = 'abcdefghijkmnopqrstuvwxyz23456789';
   let s = '';
